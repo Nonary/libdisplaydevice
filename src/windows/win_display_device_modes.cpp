@@ -9,6 +9,7 @@
 #include "display_device/logging.h"
 #include "display_device/mode_verification.h"
 #include "display_device/windows/display_mode_resolution.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 
 namespace display_device {
@@ -281,6 +282,9 @@ namespace display_device {
       return !applied_modes.empty() && modesMatch(applied_modes, to_apply);
     };
 
+    check_display_query_stop();
+    // Finish verification, the strict retry, and any restore once the saved apply begins.
+    const detail::DisplayQueryCancellationPause cancellation_pause;
     if (apply_and_verify(resolved->resolved, Strategy::Relaxed, PersistPolicy::SaveToDatabase)) {
       return true;
     }

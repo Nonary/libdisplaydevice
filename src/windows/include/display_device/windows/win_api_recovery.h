@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <exception>
 #include <functional>
 
 namespace display_device {
@@ -9,13 +10,18 @@ namespace display_device {
     Skip,
   };
 
-  struct DisplayQueryStopped {};
+  struct DisplayQueryStopped: std::exception {
+    const char *what() const noexcept override {
+      return "Display query stopped";
+    }
+  };
 
   struct DisplayQueryCancellation {
     std::function<bool()> stopped;
     std::function<bool(std::chrono::milliseconds)> wait_for_stop;
   };
 
+  // Display operations can throw DisplayQueryStopped when cancellation is enabled.
   class DisplayRecoveryBehaviorGuard {
    public:
     explicit DisplayRecoveryBehaviorGuard(

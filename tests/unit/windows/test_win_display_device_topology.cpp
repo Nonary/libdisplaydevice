@@ -1,4 +1,8 @@
+// system includes
+#include <future>
+
 // local includes
+#include "display_device/retry_scheduler.h"
 #include "display_device/windows/settings_manager.h"
 #include "display_device/windows/settings_utils.h"
 #include "display_device/windows/win_api_layer.h"
@@ -571,6 +575,45 @@ TEST_F_S_MOCKED(ApplySettings, StopDuringTopologyPreparationAllowsRollbackQuery)
   setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::Active, sequence);
   EXPECT_THROW(static_cast<void>(manager.applySettings({})), display_device::DisplayQueryStopped);
   EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(RevertSettings, StopDuringScheduledTopologyQueryStopsRetry) {
+  std::promise<void> topology_query;
+  auto query_started {topology_query.get_future()};
+  const auto device {std::make_shared<display_device::WinDisplayDevice>(m_layer)};
+
+  InSequence sequence;
+  EXPECT_CALL(*m_layer, setDisplayConfig(_, _, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT))
+    .WillOnce(Return(ERROR_SUCCESS));
+  EXPECT_CALL(*m_layer, getErrorString(ERROR_SUCCESS))
+    .Times(::testing::AtMost(1))
+    .WillRepeatedly(Return("Success"));
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .WillOnce([&topology_query] {
+      topology_query.set_value();
+      display_device::check_display_query_stop();
+      return ut_consts::PAM_NULL;
+    });
+
+  display_device::RetryScheduler<display_device::SettingsManager> scheduler {
+    std::make_unique<display_device::SettingsManager>(
+      device, nullptr, std::make_unique<display_device::PersistentState>(nullptr), display_device::WinWorkarounds {}
+    )
+  };
+  scheduler.schedule([](auto &manager, auto &) {
+    const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+      display_device::DisplayRecoveryBehavior::Skip,
+      {.stopped = [] { return true; }, .wait_for_stop = {}}
+    };
+    static_cast<void>(manager.revertSettings());
+  }, {
+    .m_sleep_durations = {std::chrono::milliseconds {1}},
+    .m_execution = display_device::SchedulerOptions::Execution::ScheduledOnly
+  });
+
+  ASSERT_EQ(query_started.wait_for(std::chrono::seconds {5}), std::future_status::ready);
+  // Take the scheduler lock so the worker has handled the stop before checking its state.
+  EXPECT_FALSE(scheduler.execute([&scheduler](auto &) { return scheduler.isScheduled(); }));
 }
 
 TEST_F_S_MOCKED(SetCurrentTopology, TopologyWasSetAccordingToWinApi, OsAdjustedTopologyIsAccepted) {

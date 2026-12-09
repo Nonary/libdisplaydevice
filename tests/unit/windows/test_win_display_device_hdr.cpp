@@ -1,6 +1,7 @@
 // local includes
 #include "display_device/windows/settings_utils.h"
 #include "display_device/windows/win_api_layer.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_display_device.h"
 #include "fixtures/fixtures.h"
 #include "utils/comparison.h"
@@ -339,6 +340,48 @@ TEST_F_S_MOCKED(SetHdrStates, FailedToSetHdrState, LastDevice, NoEarlyExitInReco
     {"DeviceId4", std::make_optional(display_device::HdrState::Enabled)}
   };
   EXPECT_FALSE(m_win_dd.setHdrStates(new_states));
+}
+
+TEST_F_S_MOCKED(SetHdrStates, StopDuringLaterLookupRestoresChangedState) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  const auto &first_path {ut_consts::PAM_3_ACTIVE->m_paths.front()};
+
+  InSequence sequence;
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .WillOnce(Return(ut_consts::PAM_3_ACTIVE));
+  setupExpectedGetActivePathCall(1, sequence);
+  EXPECT_CALL(*m_layer, getHdrState(first_path))
+    .WillOnce(Return(display_device::HdrState::Disabled))
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, setHdrState(first_path, display_device::HdrState::Enabled))
+    .WillOnce(Return(true));
+
+  EXPECT_CALL(*m_layer, getMonitorDevicePath(_))
+    .WillOnce([&stopped](const auto &) {
+      stopped = true;
+      display_device::check_display_query_stop();
+      return "PathX";
+    })
+    .RetiresOnSaturation();
+
+  setupExpectedGetActivePathCall(1, sequence);
+  EXPECT_CALL(*m_layer, getHdrState(first_path))
+    .WillOnce([](const auto &) {
+      display_device::check_display_query_stop();
+      return display_device::HdrState::Enabled;
+    });
+  EXPECT_CALL(*m_layer, setHdrState(first_path, display_device::HdrState::Disabled))
+    .WillOnce(Return(true));
+
+  const display_device::HdrStateMap new_states {
+    {"DeviceId1", display_device::HdrState::Enabled},
+    {"DeviceId2", display_device::HdrState::Enabled}
+  };
+  EXPECT_THROW(static_cast<void>(m_win_dd.setHdrStates(new_states)), display_device::DisplayQueryStopped);
 }
 
 TEST_F_S_MOCKED(SetHdrStates, EmptyMap) {

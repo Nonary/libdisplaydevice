@@ -10,6 +10,7 @@
 
 // local includes
 #include "display_device/logging.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 
 namespace display_device {
@@ -44,6 +45,7 @@ namespace display_device {
           // Always attempt to apply the requested state. We've observed cases (notably with
           // virtual displays) where the queried state can lag or be unreliable shortly after
           // display topology changes, which would cause us to skip setting HDR entirely.
+          check_display_query_stop();
           if (!w_api.setHdrState(*path, state)) {
             // Error already logged
             return false;
@@ -126,13 +128,23 @@ namespace display_device {
     }
 
     HdrStateMapNoOpt changed_states;
-    if (!doSetHdrStates(*m_w_api, *display_data, states_without_opt, &changed_states)) {
+    const auto restore_changed_states = [&]() {
       if (!changed_states.empty()) {
-        doSetHdrStates(*m_w_api, *display_data, changed_states, nullptr);  // return value does not matter
+        const detail::DisplayQueryCancellationPause cancellation_pause;
+        doSetHdrStates(*m_w_api, *display_data, changed_states, nullptr);
       }
-      return false;
+    };
+
+    try {
+      if (doSetHdrStates(*m_w_api, *display_data, states_without_opt, &changed_states)) {
+        return true;
+      }
+    } catch (const DisplayQueryStopped &) {
+      restore_changed_states();
+      throw;
     }
 
-    return true;
+    restore_changed_states();
+    return false;
   }
 }  // namespace display_device

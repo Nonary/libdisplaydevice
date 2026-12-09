@@ -4,6 +4,7 @@
 // local includes
 #include "display_device/windows/settings_utils.h"
 #include "display_device/windows/win_api_layer.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 #include "display_device/windows/win_display_device.h"
 #include "fixtures/fixtures.h"
@@ -393,6 +394,65 @@ TEST_F_S_MOCKED(SetDisplayModes, Strict) {
   }
 
   EXPECT_TRUE(m_win_dd.setDisplayModes(new_modes));
+}
+
+TEST_F_S_MOCKED(SetDisplayModes, StopAfterSavedApplyStillVerifiesAndRestores) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+
+  auto original {ut_consts::PAM_3_ACTIVE};
+  original->m_paths.resize(1);
+  original->m_modes.resize(1);
+  const display_device::DisplayMode requested {{1920, 1080}, {60, 1}};
+  const display_device::DeviceDisplayModeMap new_modes {{"DeviceId1", requested}};
+  const auto submitted {applyExpectedModesOntoInput(original, new_modes)};
+  const auto query_original = [&original] {
+    display_device::check_display_query_stop();
+    return original;
+  };
+
+  EXPECT_CALL(*m_layer, getMonitorDevicePath(_)).WillRepeatedly(Return("Path1"));
+  EXPECT_CALL(*m_layer, getDeviceId(_)).WillRepeatedly(Return("DeviceId1"));
+  EXPECT_CALL(*m_layer, getDisplayName(_)).WillRepeatedly(Return("DisplayName1"));
+  EXPECT_CALL(*m_layer, getSupportedDisplayModes(original->m_paths.front()))
+    .WillOnce(Return(std::vector<display_device::DisplayMode> {requested}));
+  EXPECT_CALL(*m_layer, getPreferredResolution(original->m_paths.front()))
+    .WillOnce(Return(std::nullopt));
+
+  InSequence sequence;
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .WillOnce(query_original)
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::All))
+    .WillOnce(query_original);
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .Times(3)
+    .WillRepeatedly(query_original)
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, setDisplayConfig(submitted->m_paths, submitted->m_modes, RELAXED_FLAGS))
+    .WillOnce([&stopped](const auto &, const auto &, auto) {
+      stopped = true;
+      return ERROR_SUCCESS;
+    });
+
+  // Windows reports the old mode even after both successful applies.
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .Times(2)
+    .WillRepeatedly(query_original)
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, setDisplayConfig(submitted->m_paths, submitted->m_modes, STRICT_FLAGS))
+    .WillOnce(Return(ERROR_SUCCESS))
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .WillOnce(query_original);
+  EXPECT_CALL(*m_layer, setDisplayConfig(original->m_paths, original->m_modes, UNDO_FLAGS))
+    .WillOnce(Return(ERROR_SUCCESS));
+
+  EXPECT_FALSE(m_win_dd.setDisplayModes(new_modes));
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }
 
 TEST_F_S_MOCKED(SetDisplayModes, NoChanges) {
