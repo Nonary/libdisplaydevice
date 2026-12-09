@@ -12,6 +12,7 @@
 #include "display_device/logging.h"
 #include "display_device/windows/json.h"
 #include "display_device/windows/settings_utils.h"
+#include "display_device/windows/win_api_recovery.h"
 
 namespace display_device {
   namespace {
@@ -37,6 +38,10 @@ namespace display_device {
                     << toJson(current_topology);
       return RevertResult::TopologyIsInvalid;
     }
+
+    check_display_query_stop();
+    // Complete restoration and cleanup once the revert starts changing settings.
+    const detail::DisplayQueryCancellationPause cancellation_pause;
 
     bool system_settings_touched {false};
     if (cached_state && cached_state->m_modified.hasModifications()) {

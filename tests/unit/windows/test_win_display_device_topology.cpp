@@ -10,8 +10,11 @@
 #include "display_device/windows/win_api_utils.h"
 #include "display_device/windows/win_display_device.h"
 #include "fixtures/fixtures.h"
+#include "fixtures/mock_audio_context.h"
+#include "fixtures/mock_settings_persistence.h"
 #include "utils/comparison.h"
 #include "utils/guards.h"
+#include "utils/helpers.h"
 #include "utils/mock_win_api_layer.h"
 
 namespace {
@@ -57,6 +60,18 @@ namespace {
           .WillOnce(Return("DisplayName" + std::to_string(i)))
           .RetiresOnSaturation();
       }
+    }
+
+    void expectDisplayPaths() {
+      EXPECT_CALL(*m_layer, getMonitorDevicePath(_)).WillRepeatedly([](const auto &path) {
+        return "Path" + std::to_string(path.sourceInfo.id);
+      });
+      EXPECT_CALL(*m_layer, getDeviceId(_)).WillRepeatedly([](const auto &path) {
+        return "DeviceId" + std::to_string(path.sourceInfo.id);
+      });
+      EXPECT_CALL(*m_layer, getDisplayName(_)).WillRepeatedly([](const auto &path) {
+        return "DisplayName" + std::to_string(path.sourceInfo.id);
+      });
     }
 
     static std::vector<DISPLAYCONFIG_PATH_INFO> getExpectedPathToBeSet() {
@@ -585,6 +600,137 @@ TEST_F_S_MOCKED(ApplySettings, StopDuringInitialEnumerationSkipsTopologyRollback
     });
 
   EXPECT_THROW(static_cast<void>(manager.applySettings({})), display_device::DisplayQueryStopped);
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(ApplySettings, StopAfterSavedModeStillCompletesApply) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  auto display_data {ut_consts::PAM_3_ACTIVE};
+  display_data->m_paths.resize(1);
+  display_data->m_modes.resize(1);
+
+  const display_device::DisplayMode requested {{1280, 720}, {120, 1}};
+  const display_device::SingleDisplayConfigState expected_state {
+    .m_initial = {{{"DeviceId1"}}, {"DeviceId1"}},
+    .m_modified = {
+      .m_topology = {{"DeviceId1"}},
+      .m_original_modes = {{"DeviceId1", {{1920, 1080}, {120, 1}}}},
+      .m_original_hdr_states = {{"DeviceId1", display_device::HdrState::Disabled}}
+    }
+  };
+  const auto persistence {std::make_shared<StrictMock<display_device::MockSettingsPersistence>>()};
+  EXPECT_CALL(*persistence, load()).WillOnce(Return(std::vector<std::uint8_t> {}));
+  EXPECT_CALL(*m_layer, setDisplayConfig(_, _, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT))
+    .WillOnce(Return(ERROR_SUCCESS));
+  EXPECT_CALL(*m_layer, getErrorString(ERROR_SUCCESS))
+    .Times(::testing::AtMost(1))
+    .WillRepeatedly(Return("Success"));
+  expectDisplayPaths();
+  EXPECT_CALL(*m_layer, queryDisplayConfig(_)).WillRepeatedly([&](auto) {
+    display_device::check_display_query_stop();
+    return display_data;
+  });
+  EXPECT_CALL(*m_layer, getFriendlyName(_)).WillOnce(Return("FriendlyName1"));
+  EXPECT_CALL(*m_layer, getEdid(_)).WillOnce(Return(std::vector<std::byte> {}));
+  EXPECT_CALL(*m_layer, getSupportedDisplayModes(_))
+    .WillOnce(Return(std::vector<display_device::DisplayMode> {requested}));
+  EXPECT_CALL(*m_layer, getPreferredResolution(_)).WillOnce(Return(std::nullopt));
+
+  InSequence sequence;
+  constexpr UINT32 saved_mode_flags {
+    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES
+  };
+  EXPECT_CALL(*m_layer, setDisplayConfig(_, _, saved_mode_flags))
+    .WillOnce([&](const auto &, const auto &modes, auto) {
+      display_data->m_modes = modes;
+      stopped = true;
+      return ERROR_SUCCESS;
+    });
+  EXPECT_CALL(*m_layer, getHdrState(_))
+    .Times(2)
+    .WillRepeatedly(Return(display_device::HdrState::Disabled));
+  EXPECT_CALL(*m_layer, setHdrState(_, display_device::HdrState::Enabled)).WillOnce(Return(true));
+  const auto serialized_state {serializeState(expected_state)};
+  ASSERT_TRUE(serialized_state);
+  EXPECT_CALL(*persistence, store(*serialized_state)).WillOnce(Return(true));
+
+  display_device::SettingsManager manager {
+    std::make_shared<display_device::WinDisplayDevice>(m_layer), nullptr,
+    std::make_unique<display_device::PersistentState>(persistence), {}
+  };
+  const display_device::SingleDisplayConfiguration config {
+    .m_device_id = "DeviceId1",
+    .m_resolution = requested.m_resolution,
+    .m_hdr_state = display_device::HdrState::Enabled
+  };
+  EXPECT_EQ(manager.applySettings(config), display_device::SettingsManager::ApplyResult::Ok);
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(RevertSettings, StopAfterTopologyStillRestoresModesAndClearsState) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  auto display_data {ut_consts::PAM_3_ACTIVE};
+  const display_device::DisplayMode original_mode {{1280, 720}, {120, 1}};
+  const display_device::SingleDisplayConfigState saved_state {
+    .m_initial = {{{"DeviceId1"}}, {"DeviceId1"}},
+    .m_modified = {
+      .m_topology = {{"DeviceId1"}, {"DeviceId2"}, {"DeviceId4"}},
+      .m_original_modes = {{"DeviceId1", original_mode}}
+    }
+  };
+  const auto persistence {std::make_shared<StrictMock<display_device::MockSettingsPersistence>>()};
+  const auto audio {std::make_shared<StrictMock<display_device::MockAudioContext>>()};
+  EXPECT_CALL(*persistence, load()).WillOnce(Return(serializeState(saved_state)));
+  EXPECT_CALL(*m_layer, setDisplayConfig(_, _, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT))
+    .WillOnce(Return(ERROR_SUCCESS));
+  EXPECT_CALL(*m_layer, getErrorString(ERROR_SUCCESS))
+    .Times(::testing::AtMost(1))
+    .WillRepeatedly(Return("Success"));
+  expectDisplayPaths();
+  EXPECT_CALL(*m_layer, queryDisplayConfig(_)).WillRepeatedly([&](auto) {
+    display_device::check_display_query_stop();
+    return display_data;
+  });
+  EXPECT_CALL(*m_layer, getSupportedDisplayModes(_))
+    .WillOnce(Return(std::vector<display_device::DisplayMode> {original_mode}));
+  EXPECT_CALL(*m_layer, getPreferredResolution(_)).WillOnce(Return(std::nullopt));
+
+  InSequence sequence;
+  constexpr UINT32 topology_flags {
+    SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES | SDC_VIRTUAL_MODE_AWARE
+  };
+  EXPECT_CALL(*m_layer, setDisplayConfig(getExpectedPathToBeSet(), std::vector<DISPLAYCONFIG_MODE_INFO> {}, topology_flags))
+    .WillOnce([&](const auto &, const auto &, auto) {
+      display_data->m_paths.resize(1);
+      display_data->m_modes.resize(1);
+      stopped = true;
+      return ERROR_SUCCESS;
+    });
+  constexpr UINT32 saved_mode_flags {
+    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES
+  };
+  EXPECT_CALL(*m_layer, setDisplayConfig(_, _, saved_mode_flags))
+    .WillOnce([&](const auto &, const auto &modes, auto) {
+      display_data->m_modes = modes;
+      return ERROR_SUCCESS;
+    });
+  EXPECT_CALL(*persistence, clear()).WillOnce(Return(true));
+  EXPECT_CALL(*audio, isCaptured()).WillOnce(Return(true));
+  EXPECT_CALL(*audio, release());
+
+  display_device::SettingsManager manager {
+    std::make_shared<display_device::WinDisplayDevice>(m_layer), audio,
+    std::make_unique<display_device::PersistentState>(persistence), {}
+  };
+  EXPECT_EQ(manager.revertSettings(), display_device::SettingsManager::RevertResult::Ok);
   EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }
 

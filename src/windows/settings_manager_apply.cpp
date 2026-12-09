@@ -8,6 +8,7 @@
 // system includes
 #include <algorithm>
 #include <boost/scope/scope_exit.hpp>
+#include <optional>
 
 // local includes
 #include "display_device/logging.h"
@@ -94,11 +95,21 @@ namespace display_device {
       return ApplyResult::PrimaryDevicePrepFailed;
     }
 
-    DdGuardFn mode_guard_fn {noopFn};
-    boost::scope::scope_exit<DdGuardFn &> mode_guard {mode_guard_fn};
+    DdGuardFn mode_guard_fn;
+    boost::scope::scope_exit mode_guard {[&mode_guard_fn]() {
+      if (mode_guard_fn) {
+        mode_guard_fn();
+      }
+    }};
     if (!prepareDisplayModes(config, device_to_configure, additional_devices_to_configure, mode_guard_fn, new_state, system_settings_touched)) {
       // Error already logged
       return ApplyResult::DisplayModePrepFailed;
+    }
+
+    // The mode guard only restores live settings. Finish recording any saved mode change.
+    std::optional<detail::DisplayQueryCancellationPause> mode_commit_pause;
+    if (mode_guard_fn) {
+      mode_commit_pause.emplace();
     }
 
     DdGuardFn hdr_state_guard_fn {noopFn};
