@@ -964,6 +964,9 @@ namespace display_device {
   }
 
   void WinApiLayer::recoverDisplayStack() {
+    check_display_query_stop();
+    // Complete the recovery query and forced enumeration once recovery starts.
+    const detail::DisplayQueryCancellationPause cancellation_pause;
     DD_LOG(info) << "SetDisplayConfig detected failure; attempting display stack recovery.";
 
     auto log_result = [&](LONG result, const char *label) {

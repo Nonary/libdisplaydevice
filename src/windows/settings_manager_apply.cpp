@@ -52,12 +52,12 @@ namespace display_device {
     }};
 
     bool release_context {false};
-    boost::scope::scope_exit topology_prep_guard {[this, topology = topology_before_changes, was_captured = m_audio_context_api->isCaptured(), &release_context]() {
+    bool restore_topology {true};
+    boost::scope::scope_exit topology_prep_guard {[this, topology = topology_before_changes, was_captured = m_audio_context_api->isCaptured(), &release_context, &restore_topology]() {
       const detail::DisplayQueryCancellationPause cancellation_pause;
       // It is possible that during topology preparation, some settings will be reverted for the modified topology.
       // To keel it simple, these settings will not be restored!
-      const auto result {m_dd_api->setTopology(topology)};
-      if (!result) {
+      if (restore_topology && !m_dd_api->setTopology(topology)) {
         DD_LOG(error) << "Failed to revert back to topology in the topology guard!";
         if (release_context) {
           // We are currently in the topology for which the context was captured.
@@ -73,7 +73,14 @@ namespace display_device {
       }
     }};
 
-    const auto &prepped_topology_data {prepareTopology(config, topology_before_changes, release_context, system_settings_touched)};
+    const auto prepped_topology_data {[&] {
+      try {
+        return prepareTopology(config, topology_before_changes, release_context, system_settings_touched);
+      } catch (const DisplayQueryStopped &) {
+        restore_topology = system_settings_touched;
+        throw;
+      }
+    }()};
     if (!prepped_topology_data) {
       // Error already logged
       return ApplyResult::DevicePrepFailed;

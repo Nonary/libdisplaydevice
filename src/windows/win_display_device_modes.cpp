@@ -338,6 +338,9 @@ namespace display_device {
       return !applied_modes.empty() && modesMatch(applied_modes, resolved->resolved);
     };
 
+    check_display_query_stop();
+    // Finish temporary-mode verification and the strict retry once the apply begins.
+    const detail::DisplayQueryCancellationPause cancellation_pause;
     if (apply_and_verify(Strategy::Relaxed)) {
       return true;
     }
@@ -376,6 +379,8 @@ namespace display_device {
       return true;
     }
 
+    check_display_query_stop();
+    const detail::DisplayQueryCancellationPause cancellation_pause;
     if (!doSetModes(*m_w_api, modes, Strategy::Exact, PersistPolicy::Temporary)) {
       return false;
     }

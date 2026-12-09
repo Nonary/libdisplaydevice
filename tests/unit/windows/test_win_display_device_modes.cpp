@@ -52,7 +52,10 @@ namespace {
     void setupExpectedGetCurrentDisplayModesCall(InSequence &sequence /* To ensure that sequence is created outside this scope */, const std::optional<display_device::PathAndModeData> &pam = ut_consts::PAM_4_ACTIVE_WITH_2_DUPLICATES) {
       EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
         .Times(1)
-        .WillOnce(Return(pam))
+        .WillOnce([pam] {
+          display_device::check_display_query_stop();
+          return pam;
+        })
         .RetiresOnSaturation();
 
       for (int i = 1; i <= 4; ++i) {
@@ -482,7 +485,67 @@ TEST_F_S_MOCKED(SetDisplayModes, NoChanges) {
   EXPECT_TRUE(m_win_dd.setDisplayModes(new_modes));
 }
 
-TEST_F_S_MOCKED(SetDisplayModesExactTemporary, AppliesExactRequestedRateWithoutPersistence) {
+TEST_F_S_MOCKED(SetDisplayModesTemporary, StopAfterRelaxedApplyStillRetriesStrictly) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+
+  auto original {ut_consts::PAM_3_ACTIVE};
+  original->m_paths.resize(1);
+  original->m_modes.resize(1);
+  const display_device::DisplayMode requested {{1920, 1080}, {60, 1}};
+  const display_device::DeviceDisplayModeMap new_modes {{"DeviceId1", requested}};
+  const auto submitted {applyExpectedModesOntoInput(original, new_modes)};
+  const auto query_original = [&original] {
+    display_device::check_display_query_stop();
+    return original;
+  };
+
+  EXPECT_CALL(*m_layer, getMonitorDevicePath(_)).WillRepeatedly(Return("Path1"));
+  EXPECT_CALL(*m_layer, getDeviceId(_)).WillRepeatedly(Return("DeviceId1"));
+  EXPECT_CALL(*m_layer, getDisplayName(_)).WillRepeatedly(Return("DisplayName1"));
+  EXPECT_CALL(*m_layer, getSupportedDisplayModes(original->m_paths.front()))
+    .WillOnce(Return(std::vector<display_device::DisplayMode> {requested}));
+  EXPECT_CALL(*m_layer, getPreferredResolution(original->m_paths.front()))
+    .WillOnce(Return(std::nullopt));
+
+  InSequence sequence;
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .Times(4)
+    .WillRepeatedly(query_original)
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, setDisplayConfig(submitted->m_paths, submitted->m_modes, STRICT_TEMPORARY_FLAGS | SDC_ALLOW_CHANGES))
+    .WillOnce([&stopped](const auto &, const auto &, auto) {
+      stopped = true;
+      return ERROR_SUCCESS;
+    });
+
+  // The relaxed apply reports success, but readback shows the old mode.
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .Times(2)
+    .WillRepeatedly(query_original)
+    .RetiresOnSaturation();
+  EXPECT_CALL(*m_layer, setDisplayConfig(submitted->m_paths, submitted->m_modes, STRICT_TEMPORARY_FLAGS))
+    .WillOnce(Return(ERROR_SUCCESS));
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
+    .WillOnce([&submitted] {
+      display_device::check_display_query_stop();
+      return submitted;
+    });
+
+  EXPECT_TRUE(m_win_dd.setDisplayModesTemporary(new_modes));
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(SetDisplayModesExactTemporary, StopAfterApplyStillVerifiesExactRateWithoutPersistence) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+
   const display_device::DeviceDisplayModeMap requested_modes {
     {"DeviceId1", {1920, 1080, {120, 1}}},
     {"DeviceId2", {1920, 2160, {119995, 1000}}},
@@ -506,11 +569,15 @@ TEST_F_S_MOCKED(SetDisplayModesExactTemporary, AppliesExactRequestedRateWithoutP
   setupExpectedGetActivePathCall(4, sequence);
   EXPECT_CALL(*m_layer, setDisplayConfig(pam_submitted->m_paths, pam_submitted->m_modes, STRICT_TEMPORARY_FLAGS))
     .Times(1)
-    .WillOnce(Return(ERROR_SUCCESS))
+    .WillOnce([&stopped](const auto &, const auto &, auto) {
+      stopped = true;
+      return ERROR_SUCCESS;
+    })
     .RetiresOnSaturation();
   setupExpectedGetCurrentDisplayModesCall(sequence, pam_submitted);
 
   EXPECT_TRUE(m_win_dd.setDisplayModesExactTemporary(requested_modes));
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }
 
 TEST_F_S_MOCKED(SetDisplayModesExactTemporary, ReturnsFalseWhenReadbackDoesNotMatch) {

@@ -545,7 +545,20 @@ TEST_F_S_MOCKED(SetCurrentTopology, StopDuringVerificationStillRestoresTopology)
   EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }
 
-TEST_F_S_MOCKED(ApplySettings, StopDuringTopologyPreparationAllowsRollbackQuery) {
+TEST_F_S_MOCKED(TopologyGuardFn, AllowsRollbackQueryDespitePendingStop) {
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [] { return true; }, .wait_for_stop = {}}
+  };
+  InSequence sequence;
+  setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::Active, sequence);
+
+  const auto restore_topology {display_device::win_utils::topologyGuardFn(m_win_dd, {{"DeviceId1"}, {"DeviceId2"}, {"DeviceId3"}})};
+  EXPECT_NO_THROW(restore_topology());
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(ApplySettings, StopDuringInitialEnumerationSkipsTopologyRollback) {
   bool stopped {false};
   const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
     display_device::DisplayRecoveryBehavior::Skip,
@@ -571,8 +584,6 @@ TEST_F_S_MOCKED(ApplySettings, StopDuringTopologyPreparationAllowsRollbackQuery)
       return ut_consts::PAM_NULL;
     });
 
-  // Rollback queries the current topology and sees that it is already correct.
-  setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::Active, sequence);
   EXPECT_THROW(static_cast<void>(manager.applySettings({})), display_device::DisplayQueryStopped);
   EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }

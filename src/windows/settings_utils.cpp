@@ -445,6 +445,7 @@ namespace display_device::win_utils {
     DD_LOG(debug) << "Got topology in topologyGuardFn:\n"
                   << toJson(topology);
     return [&win_dd, topology]() {
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       if (!win_dd.setTopology(topology)) {
         DD_LOG(error) << "failed to revert topology in topologyGuardFn! Used the following topology:\n"
                       << toJson(topology);
