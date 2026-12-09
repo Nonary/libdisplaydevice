@@ -1,6 +1,8 @@
 // local includes
+#include "display_device/windows/settings_manager.h"
 #include "display_device/windows/settings_utils.h"
 #include "display_device/windows/win_api_layer.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 #include "display_device/windows/win_display_device.h"
 #include "fixtures/fixtures.h"
@@ -31,7 +33,10 @@ namespace {
     void setupExpectCallFor3ActivePathsAndModes(const display_device::QueryType query_type, InSequence & /* To ensure that sequence is created outside this scope */) {
       EXPECT_CALL(*m_layer, queryDisplayConfig(query_type))
         .Times(1)
-        .WillOnce(Return(ut_consts::PAM_3_ACTIVE))
+        .WillOnce([] {
+          display_device::check_display_query_stop();
+          return ut_consts::PAM_3_ACTIVE;
+        })
         .RetiresOnSaturation();
 
       for (int i = 1; i <= 3; ++i) {
@@ -500,7 +505,12 @@ TEST_F_S_MOCKED(SetCurrentTopology, InvalidParameter, FallbackSucceedsWithoutSav
   EXPECT_TRUE(m_win_dd.setTopology({{"DeviceId1"}}));
 }
 
-TEST_F_S_MOCKED(SetCurrentTopology, TopologyWasSetAccordingToWinApi, CouldNotGetCurrentTopologyToVerify) {
+TEST_F_S_MOCKED(SetCurrentTopology, StopDuringVerificationStillRestoresTopology) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
   InSequence sequence;
   setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::Active, sequence);
   setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::All, sequence);
@@ -510,18 +520,57 @@ TEST_F_S_MOCKED(SetCurrentTopology, TopologyWasSetAccordingToWinApi, CouldNotGet
     .Times(1)
     .WillOnce(Return(ERROR_SUCCESS));
 
-  // Called when getting the topology
+  // The verification query fails and the stop stays active during the restore.
   EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::Active))
     .Times(1)
-    .WillOnce(Return(ut_consts::PAM_NULL));
+    .WillOnce([&stopped] {
+      stopped = true;
+      display_device::check_display_query_stop();
+      return ut_consts::PAM_NULL;
+    });
 
-  // Called when doing the undo
   expected_flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE;
   EXPECT_CALL(*m_layer, setDisplayConfig(ut_consts::PAM_3_ACTIVE->m_paths, ut_consts::PAM_3_ACTIVE->m_modes, expected_flags))
     .Times(1)
-    .WillOnce(Return(ERROR_SUCCESS));
+    .WillOnce([](const auto &, const auto &, auto) {
+      display_device::check_display_query_stop();
+      return ERROR_SUCCESS;
+    });
 
   EXPECT_FALSE(m_win_dd.setTopology({{"DeviceId1"}}));
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(ApplySettings, StopDuringTopologyPreparationAllowsRollbackQuery) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  const auto device {std::make_shared<display_device::WinDisplayDevice>(m_layer)};
+  display_device::SettingsManager manager {
+    device, nullptr, std::make_unique<display_device::PersistentState>(nullptr), {}
+  };
+
+  InSequence sequence;
+  EXPECT_CALL(*m_layer, setDisplayConfig(_, _, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT))
+    .WillOnce(Return(ERROR_SUCCESS));
+  EXPECT_CALL(*m_layer, getErrorString(ERROR_SUCCESS))
+    .Times(::testing::AtMost(1))
+    .WillRepeatedly(Return("Success"));
+  setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::Active, sequence);
+
+  EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::All))
+    .WillOnce([&stopped]() -> std::optional<display_device::PathAndModeData> {
+      stopped = true;
+      display_device::check_display_query_stop();
+      return ut_consts::PAM_NULL;
+    });
+
+  // Rollback queries the current topology and sees that it is already correct.
+  setupExpectCallFor3ActivePathsAndModes(display_device::QueryType::Active, sequence);
+  EXPECT_THROW(static_cast<void>(manager.applySettings({})), display_device::DisplayQueryStopped);
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }
 
 TEST_F_S_MOCKED(SetCurrentTopology, TopologyWasSetAccordingToWinApi, OsAdjustedTopologyIsAccepted) {

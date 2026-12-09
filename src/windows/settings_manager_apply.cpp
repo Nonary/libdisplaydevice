@@ -13,6 +13,7 @@
 #include "display_device/logging.h"
 #include "display_device/windows/json.h"
 #include "display_device/windows/settings_utils.h"
+#include "display_device/windows/win_api_recovery.h"
 
 namespace display_device {
   namespace {
@@ -45,12 +46,14 @@ namespace display_device {
     bool system_settings_touched {false};
     boost::scope::scope_exit hdr_blank_always_executed_guard {[this, &system_settings_touched]() {
       if (system_settings_touched) {
+        const detail::DisplayQueryCancellationPause cancellation_pause;
         win_utils::blankHdrStates(*m_dd_api, m_workarounds.m_hdr_blank_delay);
       }
     }};
 
     bool release_context {false};
     boost::scope::scope_exit topology_prep_guard {[this, topology = topology_before_changes, was_captured = m_audio_context_api->isCaptured(), &release_context]() {
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       // It is possible that during topology preparation, some settings will be reverted for the modified topology.
       // To keel it simple, these settings will not be restored!
       const auto result {m_dd_api->setTopology(topology)};
@@ -97,6 +100,8 @@ namespace display_device {
       // Error already logged
       return ApplyResult::HdrStatePrepFailed;
     }
+
+    check_display_query_stop();
 
     // We can only release the context now as nothing else can fail.
     if (release_context) {
@@ -236,6 +241,8 @@ namespace display_device {
 
     const auto try_change {[&](const std::string &new_device, const auto info_preamble, const auto error_log) {
       if (current_primary_device != new_device) {
+        check_display_query_stop();
+        const detail::DisplayQueryCancellationPause cancellation_pause;
         system_settings_touched = true;
 
         DD_LOG(info) << info_preamble << toJson(new_device);
@@ -313,6 +320,9 @@ namespace display_device {
 
     const auto try_change {[&](const DeviceDisplayModeMap &new_modes, const auto info_preamble, const auto error_log) {
       if (current_display_modes != new_modes) {
+        check_display_query_stop();
+        // Finish applying and reading back the modes before registering the rollback.
+        const detail::DisplayQueryCancellationPause cancellation_pause;
         DD_LOG(info) << info_preamble << toJson(new_modes);
         if (!m_dd_api->setDisplayModes(new_modes)) {
           system_settings_touched = true;
@@ -397,6 +407,8 @@ namespace display_device {
 
     const auto try_change {[&](const HdrStateMap &new_states, const bool force_apply, const auto info_preamble, const auto error_log) {
       if (force_apply || current_hdr_states != new_states) {
+        check_display_query_stop();
+        const detail::DisplayQueryCancellationPause cancellation_pause;
         system_settings_touched = true;
 
         if (current_hdr_states != new_states) {

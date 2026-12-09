@@ -13,6 +13,7 @@
 // local includes
 #include "display_device/logging.h"
 #include "display_device/windows/json.h"
+#include "display_device/windows/win_api_recovery.h"
 
 namespace display_device::win_utils {
   namespace {
@@ -459,6 +460,7 @@ namespace display_device::win_utils {
     DD_LOG(debug) << "Got modes in modeGuardFn:\n"
                   << toJson(modes);
     return [&win_dd, modes]() {
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       if (!win_dd.setDisplayModesTemporary(modes)) {
         DD_LOG(error) << "failed to revert display modes in modeGuardFn! Used the following modes:\n"
                       << toJson(modes);
@@ -474,6 +476,7 @@ namespace display_device::win_utils {
     DD_LOG(debug) << "Got primary device in primaryGuardFn:\n"
                   << toJson(primary_device);
     return [&win_dd, primary_device]() {
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       if (!win_dd.setAsPrimary(primary_device)) {
         DD_LOG(error) << "failed to revert primary device in primaryGuardFn! Used the following device id:\n"
                       << toJson(primary_device);
@@ -489,6 +492,7 @@ namespace display_device::win_utils {
     DD_LOG(debug) << "Got states in hdrStateGuardFn:\n"
                   << toJson(states);
     return [&win_dd, states]() {
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       if (!win_dd.setHdrStates(states)) {
         DD_LOG(error) << "failed to revert HDR states in hdrStateGuardFn! Used the following HDR states:\n"
                       << toJson(states);

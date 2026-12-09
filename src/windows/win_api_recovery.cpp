@@ -14,6 +14,14 @@ namespace display_device {
     constinit thread_local DisplayRecoveryContext display_recovery;
   }  // namespace
 
+  detail::DisplayQueryCancellationPause::DisplayQueryCancellationPause() noexcept:
+      m_previous(std::exchange(display_recovery.cancellation, nullptr)) {
+  }
+
+  detail::DisplayQueryCancellationPause::~DisplayQueryCancellationPause() {
+    display_recovery.cancellation = m_previous;
+  }
+
   DisplayRecoveryBehavior detail::current_display_recovery_behavior() {
     return display_recovery.behavior;
   }

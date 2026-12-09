@@ -13,6 +13,7 @@
 #include "display_device/logging.h"
 #include "display_device/windows/json.h"
 #include "display_device/windows/settings_utils.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 
 namespace display_device {
@@ -33,6 +34,8 @@ namespace display_device {
         return false;
       }
 
+      check_display_query_stop();
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       // No SDC_SAVE_TO_DATABASE here: it is only valid with SDC_USE_SUPPLIED_DISPLAY_CONFIG, so Windows rejects
       // the call with ERROR_INVALID_PARAMETER. The modes for this topology come from the database anyway.
       UINT32 flags {SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES | SDC_VIRTUAL_MODE_AWARE};
@@ -197,6 +200,8 @@ namespace display_device {
     }
 
     if (doSetTopology(*m_w_api, new_topology, *original_data)) {
+      // Complete verification and any restore after the topology has changed.
+      const detail::DisplayQueryCancellationPause cancellation_pause;
       const auto updated_topology {getCurrentTopology()};
       if (isTopologyValid(updated_topology)) {
         if (isTopologyTheSame(new_topology, updated_topology)) {

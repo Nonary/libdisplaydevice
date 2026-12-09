@@ -12,6 +12,7 @@
 
 // local includes
 #include "display_device/logging.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 
 namespace display_device {
@@ -34,6 +35,7 @@ namespace display_device {
 
   EnumeratedDeviceList WinDisplayDevice::enumAvailableDevices(DeviceEnumerationDetail detail) const {
     const auto display_data {m_w_api->queryDisplayConfig(QueryType::All)};
+    check_display_query_stop();
     if (!display_data) {
       // Error already logged
       return {};
@@ -41,6 +43,7 @@ namespace display_device {
 
     EnumeratedDeviceList available_devices;
     const auto source_data {win_utils::collectSourceDataForMatchingPaths(*m_w_api, display_data->m_paths)};
+    check_display_query_stop();
     if (source_data.empty()) {
       // Error already logged
       return {};
@@ -68,6 +71,7 @@ namespace display_device {
           if (!win_utils::isActive(path_for_modes) && !win_utils::isAvailable(path_for_modes)) {
             continue;
           }
+          check_display_query_stop();
           for (const auto &mode : m_w_api->getSupportedDisplayModes(path_for_modes)) {
             const auto &refresh {mode.m_refresh_rate};
             if (refresh.m_denominator == 0) {
@@ -108,10 +112,12 @@ namespace display_device {
         const Rational refresh_rate {best_path.targetInfo.refreshRate.Denominator > 0 ? Rational {best_path.targetInfo.refreshRate.Numerator, best_path.targetInfo.refreshRate.Denominator} : Rational {0, 1}};
         FloatingPoint resolution_scale {Rational {1, 1}};
         if (detail == DeviceEnumerationDetail::Full && is_active) {
+          check_display_query_stop();
           resolution_scale = m_w_api->getDisplayScale(display_name, *source_mode).value_or(Rational {0, 1});
         }
         std::optional<HdrState> hdr_state;
         if (detail == DeviceEnumerationDetail::Full) {
+          check_display_query_stop();
           hdr_state = m_w_api->getHdrState(best_path);
         }
         const EnumeratedDevice::Info info {
@@ -144,6 +150,7 @@ namespace display_device {
       }
     }
 
+    check_display_query_stop();
     return available_devices;
   }
 

@@ -1,6 +1,7 @@
 // local includes
 #include "display_device/windows/settings_utils.h"
 #include "display_device/windows/win_api_layer.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "display_device/windows/win_api_utils.h"
 #include "display_device/windows/win_display_device.h"
 #include "fixtures/fixtures.h"
@@ -307,6 +308,52 @@ TEST_F_S_MOCKED(EnumAvailableDevices, MissingSourceModes) {
      {display_device::Rational {60, 1}, display_device::Rational {120, 1}}}
   };
   EXPECT_EQ(m_win_dd.enumAvailableDevices(), expected_list);
+}
+
+TEST_F_S_MOCKED(EnumAvailableDevices, StopDuringFullDetails) {
+  enum class Lookup { Modes, Scale, Hdr };
+  auto display_data {ut_consts::PAM_3_ACTIVE};
+  display_data->m_paths.resize(1);
+  display_data->m_modes.resize(1);
+
+  for (const auto stop_at : {Lookup::Modes, Lookup::Scale, Lookup::Hdr}) {
+    SCOPED_TRACE(static_cast<int>(stop_at));
+    bool stopped {false};
+    const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+      display_device::DisplayRecoveryBehavior::Skip,
+      {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+    };
+    InSequence sequence;
+    EXPECT_CALL(*m_layer, queryDisplayConfig(display_device::QueryType::All))
+      .WillOnce(Return(display_data));
+    EXPECT_CALL(*m_layer, getMonitorDevicePath(_)).WillOnce(Return("Path1"));
+    EXPECT_CALL(*m_layer, getDeviceId(_)).WillOnce(Return("DeviceId1"));
+    EXPECT_CALL(*m_layer, getDisplayName(_)).WillOnce(Return("DisplayName1"));
+    EXPECT_CALL(*m_layer, getMonitorDevicePath(_)).WillOnce(Return("Path1"));
+    EXPECT_CALL(*m_layer, getFriendlyName(_)).WillOnce(Return("FriendlyName1"));
+    EXPECT_CALL(*m_layer, getDisplayName(_)).WillOnce(Return("DisplayName1"));
+    EXPECT_CALL(*m_layer, getEdid(_)).WillOnce(Return(std::vector<std::byte> {}));
+
+    EXPECT_CALL(*m_layer, getSupportedDisplayModes(_)).WillOnce([&](const auto &) {
+      stopped = stop_at == Lookup::Modes;
+      return std::vector<display_device::DisplayMode> {{{1920, 1080}, {120, 1}}};
+    });
+    if (stop_at != Lookup::Modes) {
+      EXPECT_CALL(*m_layer, getDisplayScale(_, _)).WillOnce([&](const auto &, const auto &) {
+        stopped = stop_at == Lookup::Scale;
+        return std::nullopt;
+      });
+    }
+    if (stop_at == Lookup::Hdr) {
+      EXPECT_CALL(*m_layer, getHdrState(_)).WillOnce([&](const auto &) {
+        stopped = true;
+        return std::nullopt;
+      });
+    }
+
+    EXPECT_THROW(static_cast<void>(m_win_dd.enumAvailableDevices()), display_device::DisplayQueryStopped);
+    ASSERT_TRUE(::testing::Mock::VerifyAndClearExpectations(m_layer.get()));
+  }
 }
 
 TEST_F_S_MOCKED(EnumAvailableDevices, FailedToGetDisplayData) {

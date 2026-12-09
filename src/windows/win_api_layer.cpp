@@ -1068,6 +1068,7 @@ namespace display_device {
     legacy_color_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
     legacy_color_info.header.size = sizeof(legacy_color_info);
 
+    check_display_query_stop();
     result = DisplayConfigGetDeviceInfo(&legacy_color_info.header);
     if (result != ERROR_SUCCESS) {
       DD_LOG(error) << getErrorString(result) << " failed to get advanced color info!";
@@ -1140,6 +1141,7 @@ namespace display_device {
     std::vector<DisplayMode> WinApiLayer::getSupportedDisplayModes(const DISPLAYCONFIG_PATH_INFO &path) const {
     ApiCallTimer timer("WinApiLayer::getSupportedDisplayModes", pathIdentifier(path));
     const std::string display_name = getDisplayName(path);
+    check_display_query_stop();
     if (display_name.empty()) {
       // Inactive target may not have a display name; return empty list.
       DD_LOG(debug) << "Display name is empty; cannot enumerate modes for inactive target.";
@@ -1148,6 +1150,7 @@ namespace display_device {
 
     std::vector<DisplayMode> cached_modes;
     if (tryGetCachedDisplayModes(display_name, cached_modes)) {
+      check_display_query_stop();
       DD_LOG(debug) << "Returning cached display modes for " << display_name << ".";
       return cached_modes;
     }
@@ -1195,9 +1198,11 @@ namespace display_device {
       target_name.header.size = sizeof(target_name);
 
       const auto normalized_display_name = normalizeDisplayName(display_name);
+      check_display_query_stop();
       const auto target_monitor = monitorFromDisplayName(display_name);
 
       std::optional<UINT32> connector_instance;
+      check_display_query_stop();
       const LONG target_result {DisplayConfigGetDeviceInfo(&target_name.header)};
       if (target_result == ERROR_SUCCESS) {
         connector_instance = target_name.connectorInstance;
@@ -1206,6 +1211,7 @@ namespace display_device {
       }
 
       Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+      check_display_query_stop();
       HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
       if (FAILED(hr)) {
         DD_LOG(debug) << "CreateDXGIFactory1 failed with HRESULT=0x" << std::hex << hr << " while enumerating display modes for " << display_name << ".";
@@ -1226,6 +1232,7 @@ namespace display_device {
 
         for (DXGI_FORMAT format : formats) {
           UINT mode_count = 0;
+          check_display_query_stop();
           hr = output->GetDisplayModeList(format, flags, &mode_count, nullptr);
           if (FAILED(hr)) {
             DD_LOG(debug) << "GetDisplayModeList (count) failed for format " << static_cast<int>(format) << " with HRESULT=0x" << std::hex << hr << '.';
@@ -1237,6 +1244,7 @@ namespace display_device {
           }
 
           std::vector<DXGI_MODE_DESC> modes(mode_count);
+          check_display_query_stop();
           hr = output->GetDisplayModeList(format, flags, &mode_count, modes.data());
           if (FAILED(hr)) {
             DD_LOG(debug) << "GetDisplayModeList failed for format " << static_cast<int>(format) << " with HRESULT=0x" << std::hex << hr << '.';
@@ -1258,6 +1266,7 @@ namespace display_device {
 
       for (UINT adapter_index = 0;; ++adapter_index) {
         Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        check_display_query_stop();
         hr = factory->EnumAdapters1(adapter_index, adapter.GetAddressOf());
         if (hr == DXGI_ERROR_NOT_FOUND) {
           break;
@@ -1269,6 +1278,7 @@ namespace display_device {
         }
 
         DXGI_ADAPTER_DESC1 adapter_desc;
+        check_display_query_stop();
         if (FAILED(adapter->GetDesc1(&adapter_desc))) {
           DD_LOG(debug) << "GetDesc1 failed for adapter index " << adapter_index << '.';
           continue;
@@ -1280,6 +1290,7 @@ namespace display_device {
 
         if (connector_instance) {
           Microsoft::WRL::ComPtr<IDXGIOutput> output;
+          check_display_query_stop();
           hr = adapter->EnumOutputs(*connector_instance, output.GetAddressOf());
           if (hr == DXGI_ERROR_NOT_FOUND) {
             DD_LOG(debug) << "EnumOutputs could not find connector " << *connector_instance << " while enumerating display modes for " << display_name << '.';
@@ -1295,6 +1306,7 @@ namespace display_device {
 
         for (UINT output_index = 0;; ++output_index) {
           Microsoft::WRL::ComPtr<IDXGIOutput> output;
+          check_display_query_stop();
           hr = adapter->EnumOutputs(output_index, output.GetAddressOf());
           if (hr == DXGI_ERROR_NOT_FOUND) {
             break;
@@ -1306,6 +1318,7 @@ namespace display_device {
           }
 
           DXGI_OUTPUT_DESC output_desc;
+          check_display_query_stop();
           if (FAILED(output->GetDesc(&output_desc))) {
             DD_LOG(debug) << "GetDesc failed for output index " << output_index << '.';
             continue;
@@ -1375,6 +1388,7 @@ namespace display_device {
 
         DEVMODEW dm {};
         dm.dmSize = sizeof(dm);
+        check_display_query_stop();
         if (EnumDisplaySettingsExW(wide_name.c_str(), i, &dm, 0) != TRUE) {
           break;
         }
@@ -1405,9 +1419,11 @@ namespace display_device {
     // of walking GDI here.
     std::vector<DisplayMode> supported = enumerate_via_dxgi();
     if (supported.empty()) {
+      check_display_query_stop();
       supported = enumerate_via_gdi();
     }
 
+    check_display_query_stop();
     storeDisplayModesInCache(display_name, supported);
     return supported;
   }
@@ -1500,6 +1516,7 @@ namespace display_device {
       reinterpret_cast<LPARAM>(&enum_data)
     );
 
+    check_display_query_stop();
     if (!enum_data.m_width) {
       DD_LOG(debug) << "Failed to get monitor info for " << display_name << "!";
       return std::nullopt;

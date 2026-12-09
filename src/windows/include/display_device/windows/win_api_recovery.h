@@ -33,6 +33,18 @@ namespace display_device {
   };
 
   namespace detail {
+    // Defer cancellation during display changes that must finish and during rollback.
+    class DisplayQueryCancellationPause {
+     public:
+      DisplayQueryCancellationPause() noexcept;
+      DisplayQueryCancellationPause(const DisplayQueryCancellationPause &) = delete;
+      DisplayQueryCancellationPause &operator=(const DisplayQueryCancellationPause &) = delete;
+      ~DisplayQueryCancellationPause();
+
+     private:
+      const DisplayQueryCancellation *m_previous;
+    };
+
     DisplayRecoveryBehavior current_display_recovery_behavior();
   }  // namespace detail
 
