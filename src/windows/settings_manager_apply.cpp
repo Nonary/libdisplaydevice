@@ -74,71 +74,69 @@ namespace display_device {
       }
     }};
 
-    const auto prepped_topology_data {[&] {
-      try {
-        return prepareTopology(config, topology_before_changes, release_context, system_settings_touched);
-      } catch (const DisplayQueryStopped &) {
-        restore_topology = system_settings_touched;
-        throw;
+    try {
+      const auto prepped_topology_data {prepareTopology(config, topology_before_changes, release_context, system_settings_touched)};
+      if (!prepped_topology_data) {
+        // Error already logged
+        return ApplyResult::DevicePrepFailed;
       }
-    }()};
-    if (!prepped_topology_data) {
-      // Error already logged
-      return ApplyResult::DevicePrepFailed;
-    }
-    auto [new_state, device_to_configure, additional_devices_to_configure] = *prepped_topology_data;
+      auto [new_state, device_to_configure, additional_devices_to_configure] = *prepped_topology_data;
 
-    DdGuardFn primary_guard_fn {noopFn};
-    boost::scope::scope_exit<DdGuardFn &> primary_guard {primary_guard_fn};
-    if (!preparePrimaryDevice(config, device_to_configure, primary_guard_fn, new_state, system_settings_touched)) {
-      // Error already logged
-      return ApplyResult::PrimaryDevicePrepFailed;
-    }
+      DdGuardFn primary_guard_fn {noopFn};
+      boost::scope::scope_exit<DdGuardFn &> primary_guard {primary_guard_fn};
+      if (!preparePrimaryDevice(config, device_to_configure, primary_guard_fn, new_state, system_settings_touched)) {
+        // Error already logged
+        return ApplyResult::PrimaryDevicePrepFailed;
+      }
 
-    DdGuardFn mode_guard_fn;
-    boost::scope::scope_exit mode_guard {[&mode_guard_fn]() {
+      DdGuardFn mode_guard_fn;
+      boost::scope::scope_exit mode_guard {[&mode_guard_fn]() {
+        if (mode_guard_fn) {
+          mode_guard_fn();
+        }
+      }};
+      if (!prepareDisplayModes(config, device_to_configure, additional_devices_to_configure, mode_guard_fn, new_state, system_settings_touched)) {
+        // Error already logged
+        return ApplyResult::DisplayModePrepFailed;
+      }
+
+      // The mode guard only restores live settings. Finish recording any saved mode change.
+      std::optional<detail::DisplayQueryCancellationPause> mode_commit_pause;
       if (mode_guard_fn) {
-        mode_guard_fn();
+        mode_commit_pause.emplace();
       }
-    }};
-    if (!prepareDisplayModes(config, device_to_configure, additional_devices_to_configure, mode_guard_fn, new_state, system_settings_touched)) {
-      // Error already logged
-      return ApplyResult::DisplayModePrepFailed;
+
+      DdGuardFn hdr_state_guard_fn {noopFn};
+      boost::scope::scope_exit<DdGuardFn &> hdr_state_guard {hdr_state_guard_fn};
+      if (!prepareHdrStates(config, device_to_configure, additional_devices_to_configure, hdr_state_guard_fn, new_state, system_settings_touched)) {
+        // Error already logged
+        return ApplyResult::HdrStatePrepFailed;
+      }
+
+      check_display_query_stop();
+
+      // We can only release the context now as nothing else can fail.
+      if (release_context) {
+        m_audio_context_api->release();
+      }
+
+      // Disable all guards before returning
+      topology_prep_guard.set_active(false);
+      primary_guard.set_active(false);
+      mode_guard.set_active(false);
+      hdr_state_guard.set_active(false);
+
+      // Persist state so we can reliably revert later.
+      if (!m_persistence_state->persistState(new_state)) {
+        DD_LOG(error) << "Failed to persist display device state after apply!";
+        return ApplyResult::PersistenceSaveFailed;
+      }
+
+      return ApplyResult::Ok;
+    } catch (const DisplayQueryStopped &) {
+      restore_topology = system_settings_touched;
+      throw;
     }
-
-    // The mode guard only restores live settings. Finish recording any saved mode change.
-    std::optional<detail::DisplayQueryCancellationPause> mode_commit_pause;
-    if (mode_guard_fn) {
-      mode_commit_pause.emplace();
-    }
-
-    DdGuardFn hdr_state_guard_fn {noopFn};
-    boost::scope::scope_exit<DdGuardFn &> hdr_state_guard {hdr_state_guard_fn};
-    if (!prepareHdrStates(config, device_to_configure, additional_devices_to_configure, hdr_state_guard_fn, new_state, system_settings_touched)) {
-      // Error already logged
-      return ApplyResult::HdrStatePrepFailed;
-    }
-
-    check_display_query_stop();
-
-    // We can only release the context now as nothing else can fail.
-    if (release_context) {
-      m_audio_context_api->release();
-    }
-
-    // Disable all guards before returning
-    topology_prep_guard.set_active(false);
-    primary_guard.set_active(false);
-    mode_guard.set_active(false);
-    hdr_state_guard.set_active(false);
-
-    // Persist state so we can reliably revert later.
-    if (!m_persistence_state->persistState(new_state)) {
-      DD_LOG(error) << "Failed to persist display device state after apply!";
-      return ApplyResult::PersistenceSaveFailed;
-    }
-
-    return ApplyResult::Ok;
   }
 
   std::optional<std::tuple<SingleDisplayConfigState, std::string, std::set<std::string>>> SettingsManager::prepareTopology(const SingleDisplayConfiguration &config, const ActiveTopology &topology_before_changes, bool &release_context, bool &system_settings_touched) {
@@ -211,7 +209,14 @@ namespace display_device {
       }
 
       system_settings_touched = true;
-      if (!m_dd_api->setTopology(new_topology)) {
+      bool topology_applied {false};
+      try {
+        topology_applied = m_dd_api->setTopology(new_topology);
+      } catch (const DisplayQueryStopped &) {
+        system_settings_touched = false;
+        throw;
+      }
+      if (!topology_applied) {
         DD_LOG(error) << "Failed to apply new configuration, because a new topology could not be set!";
         return std::nullopt;
       }

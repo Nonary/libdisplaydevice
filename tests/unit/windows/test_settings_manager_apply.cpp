@@ -1,6 +1,7 @@
 // local includes
 #include "display_device/windows/settings_manager.h"
 #include "display_device/windows/settings_utils.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "fixtures/fixtures.h"
 #include "fixtures/mock_audio_context.h"
 #include "fixtures/mock_settings_persistence.h"
@@ -334,6 +335,94 @@ TEST_F_S_MOCKED(PrepareTopology, NoChangeIsNeeded) {
   expectedPersistenceCall(sequence, persistence_input);
 
   EXPECT_EQ(getImpl().applySettings({.m_device_id = "DeviceId1"}), display_device::SettingsManager::ApplyResult::Ok);
+}
+
+TEST_F_S_MOCKED(VerifyOnly, StopBeforeCommitSkipsTopologyRollback) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Automatic,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  InSequence sequence;
+  expectedDefaultCallsUntilTopologyPrep(sequence);
+  expectedIsCapturedCall(sequence, false);
+  expectedDeviceEnumCall(sequence);
+  EXPECT_CALL(*m_dd_api, isTopologyTheSame(DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY))
+    .WillOnce([&stopped] {
+      stopped = true;
+      return true;
+    });
+  expectedTopologyGuardNewlyCapturedContextCall(sequence, false);
+
+  EXPECT_THROW(static_cast<void>(getImpl().applySettings({.m_device_id = "DeviceId1"})), display_device::DisplayQueryStopped);
+}
+
+TEST_F_S_MOCKED(PrepareTopology, StopBeforeTopologyWriteStillReleasesAudio) {
+  using DevicePrep = display_device::SingleDisplayConfiguration::DevicePreparation;
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Automatic,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  InSequence sequence;
+  expectedDefaultCallsUntilTopologyPrep(sequence);
+  expectedIsCapturedCall(sequence, false);
+  expectedDeviceEnumCall(sequence);
+  expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, {{"DeviceId1"}});
+  expectedIsCapturedCall(sequence, false);
+  expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
+  expectedCaptureCall(sequence);
+  EXPECT_CALL(*m_dd_api, setTopology(display_device::ActiveTopology {{"DeviceId1"}}))
+    .WillOnce([&stopped] {
+      stopped = true;
+      display_device::check_display_query_stop();
+      return false;
+    });
+  expectedTopologyGuardNewlyCapturedContextCall(sequence, true);
+
+  EXPECT_THROW(
+    static_cast<void>(getImpl().applySettings({.m_device_id = "DeviceId1", .m_device_prep = DevicePrep::EnsureOnlyDisplay})),
+    display_device::DisplayQueryStopped
+  );
+}
+
+TEST_F_S_MOCKED(PrepareTopology, StopAfterTopologyWriteStillRollsBack) {
+  using DevicePrep = display_device::SingleDisplayConfiguration::DevicePreparation;
+  const display_device::ActiveTopology topology {{"DeviceId1"}};
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Automatic,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  InSequence sequence;
+  expectedDefaultCallsUntilTopologyPrep(sequence);
+  expectedIsCapturedCall(sequence, false);
+  expectedDeviceEnumCall(sequence);
+  expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, topology);
+  expectedIsCapturedCall(sequence, false);
+  expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
+  expectedCaptureCall(sequence);
+  expectedSetTopologyCall(sequence, topology);
+  EXPECT_CALL(*m_dd_api, getCurrentTopology()).WillOnce(Return(topology)).RetiresOnSaturation();
+  EXPECT_CALL(*m_dd_api, isTopologyValid(topology)).WillOnce(Return(true)).RetiresOnSaturation();
+  expectedIsTopologyTheSameCall(sequence, topology, topology);
+  EXPECT_CALL(*m_dd_api, isTopologyTheSame(DEFAULT_CURRENT_TOPOLOGY, topology))
+    .WillOnce([&stopped] {
+      stopped = true;
+      return false;
+    });
+  EXPECT_CALL(*m_dd_api, setTopology(DEFAULT_CURRENT_TOPOLOGY))
+    .WillOnce([] {
+      display_device::check_display_query_stop();
+      return true;
+    });
+  expectedTopologyGuardNewlyCapturedContextCall(sequence, true);
+  expectedHdrWorkaroundCalls(sequence);
+
+  EXPECT_THROW(
+    static_cast<void>(getImpl().applySettings({.m_device_id = "DeviceId1", .m_device_prep = DevicePrep::EnsureOnlyDisplay})),
+    display_device::DisplayQueryStopped
+  );
 }
 
 TEST_F_S_MOCKED(PrepareTopology, RevertingSettingsFailed) {
@@ -705,6 +794,32 @@ TEST_F_S_MOCKED(PreparePrimaryDevice, PrimaryDeviceRestoreSkipped, PersistenceFa
   expectedTopologyGuardNewlyCapturedContextCall(sequence, false);
 
   EXPECT_EQ(getImpl().applySettings({.m_device_id = "DeviceId3", .m_device_prep = DevicePrep::EnsureActive}), display_device::SettingsManager::ApplyResult::PersistenceSaveFailed);
+}
+
+TEST_F_S_MOCKED(PrepareDisplayModes, StopDuringReadSkipsTopologyRollback) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Automatic,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  InSequence sequence;
+  expectedDefaultCallsUntilTopologyPrep(sequence);
+  expectedIsCapturedCall(sequence, false);
+  expectedDeviceEnumCall(sequence);
+  expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
+  EXPECT_CALL(*m_dd_api, getCurrentDisplayModes(_))
+    .WillOnce([&stopped] {
+      stopped = true;
+      display_device::check_display_query_stop();
+      return display_device::DeviceDisplayModeMap {};
+    });
+  expectedTopologyGuardNewlyCapturedContextCall(sequence, false);
+
+  const display_device::SingleDisplayConfiguration config {
+    .m_device_id = "DeviceId1",
+    .m_resolution = display_device::Resolution {1920, 1080}
+  };
+  EXPECT_THROW(static_cast<void>(getImpl().applySettings(config)), display_device::DisplayQueryStopped);
 }
 
 TEST_F_S_MOCKED(PrepareDisplayModes, FailedToGetDisplayModes) {

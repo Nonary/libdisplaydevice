@@ -104,6 +104,7 @@ namespace display_device {
      * @brief Set a new active topology for the OS.
      * @param new_topology New device topology to set.
      * @returns True if the new topology has been set, false otherwise.
+     * @throws DisplayQueryStopped if cancelled before attempting a topology change.
      * @examples
      * WinDisplayDeviceInterface* iface = getIface(...);
      * auto current_topology { iface->getCurrentTopology() };
