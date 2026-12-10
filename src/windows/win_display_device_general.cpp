@@ -183,6 +183,9 @@ namespace display_device {
   }
 
   bool WinDisplayDevice::restoreMonitorSettings() {
+    // Allow the database restore and its recovery queries to finish.
+    const detail::DisplayQueryCancellationPause cancellation_pause;
+
     // Apply the settings currently stored by Windows (registry/database).
     // Strictly use the current database without introducing virtual-mode semantics
     // and with empty path/mode arrays, matching:

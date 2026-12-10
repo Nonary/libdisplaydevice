@@ -72,6 +72,25 @@ TEST_F_S_MOCKED(IsApiAccessAvailable, FailedToSetDisplayConfig) {
   EXPECT_FALSE(m_win_dd.isApiAccessAvailable());
 }
 
+TEST_F_S_MOCKED(RestoreMonitorSettings, StopDuringApplyStillAllowsRecovery) {
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Automatic,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+
+  EXPECT_CALL(*m_layer, setDisplayConfig(std::vector<DISPLAYCONFIG_PATH_INFO> {}, std::vector<DISPLAYCONFIG_MODE_INFO> {}, SDC_APPLY | SDC_USE_DATABASE_CURRENT))
+    .WillOnce([&stopped](const auto &, const auto &, auto) {
+      stopped = true;
+      // Model the stop check in the forced-enumeration query after a failed apply.
+      display_device::check_display_query_stop();
+      return ERROR_SUCCESS;
+    });
+
+  EXPECT_TRUE(m_win_dd.restoreMonitorSettings());
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
+}
+
 TEST_F_S(EnumAvailableDevices) {
   // Note: we can't verify live data precisely, so just basic check
   // is performed regarding active vs. inactive devices
