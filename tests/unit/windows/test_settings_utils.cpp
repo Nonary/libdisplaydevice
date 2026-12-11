@@ -1,5 +1,6 @@
 // local includes
 #include "display_device/windows/settings_utils.h"
+#include "display_device/windows/win_api_recovery.h"
 #include "fixtures/fixtures.h"
 #include "utils/comparison.h"
 #include "utils/mock_win_display_device.h"
@@ -367,6 +368,35 @@ TEST_F_S_MOCKED(BlankHdrStates, Success) {
   EXPECT_CALL(m_dd_api, setHdrStates(original_states)).Times(1).WillOnce(Return(true)).RetiresOnSaturation();
 
   EXPECT_NO_THROW(display_device::win_utils::blankHdrStates(m_dd_api, std::chrono::milliseconds(0)));
+}
+
+TEST_F_S_MOCKED(BlankHdrStates, StopAfterBlankingStillRestoresHdr) {
+  using display_device::HdrState;
+
+  bool stopped {false};
+  const display_device::DisplayRecoveryBehaviorGuard recovery_guard {
+    display_device::DisplayRecoveryBehavior::Skip,
+    {.stopped = [&stopped] { return stopped; }, .wait_for_stop = {}}
+  };
+  const display_device::ActiveTopology topology {{"DeviceId1"}};
+  const display_device::HdrStateMap original_states {{"DeviceId1", HdrState::Enabled}};
+  const display_device::HdrStateMap inverse_states {{"DeviceId1", HdrState::Disabled}};
+
+  ::testing::InSequence sequence;
+  EXPECT_CALL(m_dd_api, getCurrentTopology()).WillOnce(Return(topology));
+  EXPECT_CALL(m_dd_api, isTopologyValid(topology)).WillOnce(Return(true));
+  EXPECT_CALL(m_dd_api, getCurrentHdrStates(std::set<std::string> {"DeviceId1"})).WillOnce(Return(original_states));
+  EXPECT_CALL(m_dd_api, setHdrStates(inverse_states)).WillOnce([&stopped] {
+    stopped = true;
+    return true;
+  });
+  EXPECT_CALL(m_dd_api, setHdrStates(original_states)).WillOnce([] {
+    display_device::check_display_query_stop();
+    return true;
+  });
+
+  EXPECT_NO_THROW(display_device::win_utils::blankHdrStates(m_dd_api, std::chrono::milliseconds {0}));
+  EXPECT_THROW(display_device::check_display_query_stop(), display_device::DisplayQueryStopped);
 }
 
 TEST_F_S_MOCKED(TopologyGuardFn, Failure) {

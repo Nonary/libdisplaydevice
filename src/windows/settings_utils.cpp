@@ -436,6 +436,8 @@ namespace display_device::win_utils {
     }
 
     std::this_thread::sleep_for(*delay);
+    // Restore the original HDR states even if a stop was requested while HDR was off.
+    const detail::DisplayQueryCancellationPause cancellation_pause;
     if (!win_dd.setHdrStates(original_states)) {
       DD_LOG(error) << "Failed to apply original HDR states during \"blank\"!";
     }
